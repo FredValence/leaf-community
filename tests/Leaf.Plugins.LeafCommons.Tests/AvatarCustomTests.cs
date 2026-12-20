@@ -87,64 +87,32 @@ public sealed class AvatarCustomTests
     }
 
     [Fact]
-    public async Task An_nsfw_outfit_falls_back_to_the_custom_image_before_the_Agent_avatar()
+    public async Task An_nsfw_outfit_publishes_the_Agent_avatar_without_reading_the_custom_image()
     {
         var world = await WorldAsync(nsfw: true);
+        var (store, relay, _, sync) = await PublicSyncAsync(world, AvatarSources.Outfit, CustomAsset);
 
-        var resolved = await world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, CustomAsset);
+        Assert.True((await sync.SyncAsync(AgentId)).Uploaded);
 
-        Assert.Equal(world.CustomImage, resolved.Bytes);
-        Assert.Equal(CustomAsset, resolved.AssetId);
-        Assert.Equal("outfit_nsfw_custom", resolved.FallbackReason);
-        Assert.Equal([CustomAsset], world.Assets.Reads);
-
-        // Without a custom image the Agent avatar still stands in, as before.
-        Assert.Equal("outfit_nsfw", (await world.Source.ResolveAsync(AvatarSources.Outfit, AgentId)).FallbackReason);
-
-        // A chosen but unreadable custom image must not leave the nsfw outfit on Discord:
-        // the Agent avatar stands in, and the reason says the custom image was skipped.
-        world.Assets.Reads.Clear();
-        var skipped = await world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, "gone.png");
-        Assert.Equal(AgentAsset, skipped.AssetId);
-        Assert.Equal("outfit_nsfw_custom_failed", skipped.FallbackReason);
-        Assert.Equal(["gone.png", AgentAsset], world.Assets.Reads);
-        Assert.DoesNotContain(OutfitAsset, world.Assets.Reads);
+        Assert.Equal([Processed(Png(SKColors.White))], relay.Uploads.Select(Sha));
+        Assert.Equal([AgentAsset], world.Assets.Reads);
+        var settings = (await store.GetPublicAgentAsync(AgentId))!;
+        Assert.Equal("outfit_nsfw", settings.AvatarSyncReason);
+        Assert.Equal(AgentAsset, settings.AvatarResolvedAssetId);
     }
 
     [Fact]
-    public async Task An_nsfw_outfit_with_a_custom_image_the_store_cannot_read_still_shows_the_Agent_avatar()
-    {
-        var world = await WorldAsync(nsfw: true);
-        world.Assets.Failing.Add(CustomAsset);
-
-        var resolved = await world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, CustomAsset);
-
-        Assert.Equal(AgentAsset, resolved.AssetId);
-        Assert.Equal("outfit_nsfw_custom_failed", resolved.FallbackReason);
-        Assert.DoesNotContain(OutfitAsset, world.Assets.Reads);
-    }
-
-    [Fact]
-    public async Task An_nsfw_outfit_with_neither_a_readable_custom_image_nor_an_Agent_avatar_uploads_nothing()
+    public async Task An_nsfw_outfit_without_an_Agent_avatar_uploads_nothing()
     {
         var world = await WorldAsync(nsfw: true, agentAvatar: false);
+        var (_, relay, _, sync) = await PublicSyncAsync(world, AvatarSources.Outfit, CustomAsset);
 
-        var failure = await Assert.ThrowsAsync<AvatarSyncException>(
-            () => world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, "gone.png"));
+        var failure = await Assert.ThrowsAsync<AvatarSyncException>(() => sync.SyncAsync(AgentId));
 
         Assert.Equal("outfit_nsfw", failure.Reason);
+        Assert.Empty(relay.Uploads);
+        Assert.DoesNotContain(CustomAsset, world.Assets.Reads);
         Assert.DoesNotContain(OutfitAsset, world.Assets.Reads);
-    }
-
-    [Fact]
-    public async Task Cancellation_while_reading_the_custom_image_is_not_taken_for_a_broken_image()
-    {
-        var world = await WorldAsync(nsfw: true);
-        world.Assets.Canceling.Add(CustomAsset);
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, CustomAsset));
-        Assert.DoesNotContain(AgentAsset, world.Assets.Reads);
     }
 
     [Fact]
@@ -207,7 +175,7 @@ public sealed class AvatarCustomTests
         var projected = JsonSerializer.SerializeToNode(reread.Public("Camille"))!;
         Assert.Equal(CustomAsset, projected["customAvatarAsset"]!.GetValue<string>());
 
-        // Another source keeps the chosen image for later and for the nsfw fallback.
+        // Switching sources keeps the chosen image for later.
         await store.SavePublicAgentAsync(reread with { AvatarSource = AvatarSources.Outfit });
         Assert.Equal(CustomAsset, (await store.GetPublicAgentAsync(AgentId))!.CustomAvatarAsset);
     }
@@ -269,15 +237,9 @@ public sealed class AvatarCustomTests
     private sealed class RecordingAssets(IReadOnlyDictionary<string, AssetFile> files) : IAssets
     {
         public List<string> Reads { get; } = [];
-        /// <summary>Assets whose read fails in the store itself, as an I/O error would.</summary>
-        public HashSet<string> Failing { get; } = [];
-        /// <summary>Assets whose read is canceled.</summary>
-        public HashSet<string> Canceling { get; } = [];
         public Task<AssetFile?> ReadAsync(string assetId, CancellationToken ct = default)
         {
             Reads.Add(assetId);
-            if (Failing.Contains(assetId)) return Task.FromException<AssetFile?>(new IOException("disk read failed"));
-            if (Canceling.Contains(assetId)) return Task.FromCanceled<AssetFile?>(new CancellationToken(true));
             return Task.FromResult(files.GetValueOrDefault(assetId));
         }
         public Task<AssetRef> UploadAsync(Stream content, string fileName, string? contentType = null, CancellationToken ct = default)

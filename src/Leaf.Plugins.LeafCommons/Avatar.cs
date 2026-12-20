@@ -80,8 +80,7 @@ public sealed record AvatarSyncResult(bool Uploaded, string ContentHash, string?
 public interface IAvatarImageSource
 {
     Task<bool> IsOutfitsAvailableAsync(CancellationToken ct = default);
-    /// <param name="customAssetId">The Agent's <c>custom_avatar_asset</c>: the image of the <c>custom</c>
-    /// source, and the stand-in for an nsfw outfit when set.</param>
+    /// <param name="customAssetId">The Agent's <c>custom_avatar_asset</c> for the <c>custom</c> source.</param>
     Task<AvatarImage> ResolveAsync(string source, string agentEntityId, string? customAssetId = null,
         CancellationToken ct = default);
 }
@@ -124,28 +123,13 @@ public sealed class RedLeafAvatarImageSource(IEntityStore entities, IAssets asse
             var owner = String(outfit.Data, "agent");
             if (!string.Equals(owner, agent.Id.ToString(), StringComparison.OrdinalIgnoreCase))
                 throw new AvatarSyncException("outfit_agent_mismatch");
-            // An nsfw outfit is never read, let alone published: the custom image stands in when
-            // the owner chose one (failing visibly if it is unreadable), else the Agent avatar, and
-            // when there is none nothing is uploaded at all.
+            // When an outfit is marked nsfw, use the Agent avatar without reading the outfit image.
             if (AvatarSources.IsNsfw(outfit.Data))
             {
-                // A broken custom image must not leave the nsfw outfit on Discord: the Agent avatar
-                // still stands in, and the reason says the custom image was skipped.
-                var customFailed = false;
-                if (!string.IsNullOrWhiteSpace(customAssetId))
-                {
-                    try
-                    {
-                        return await ReadCustomAsync(customAssetId, agent.Id.ToString(), ct) with
-                            { FallbackReason = "outfit_nsfw_custom" };
-                    }
-                    // Any read failure counts (an Asset store I/O error too), cancellation excepted.
-                    catch (Exception error) when (error is not OperationCanceledException) { customFailed = true; }
-                }
                 try
                 {
                     return await ReadAssetAsync(AvatarValue(agent.Data), agent.Id.ToString(), ct) with
-                        { FallbackReason = customFailed ? "outfit_nsfw_custom_failed" : "outfit_nsfw" };
+                        { FallbackReason = "outfit_nsfw" };
                 }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {

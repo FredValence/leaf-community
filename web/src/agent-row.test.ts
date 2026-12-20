@@ -42,11 +42,7 @@ test("only an active override gets a neutral custom-relay marker", () => {
   assert.equal(customRelayBadge(true), "Custom relay")
 })
 
-test("a custom image standing in for an nsfw outfit says so, and its failures keep the previous avatar", () => {
-  assert.equal(avatarNotice("synced", "outfit_nsfw_custom")?.tone, "notice")
-  assert.match(avatarNotice("current", "outfit_nsfw_custom")!.text, /custom image instead/)
-  assert.equal(avatarNotice("synced", "outfit_nsfw_custom_failed")?.tone, "error")
-  assert.match(avatarNotice("synced", "outfit_nsfw_custom_failed")!.text, /Agent avatar instead/)
+test("custom image failures explain that Discord keeps the previous avatar", () => {
   for (const reason of ["custom_avatar_missing", "custom_avatar_asset_not_found", "custom_avatar_asset_not_image"]) {
     const notice = avatarNotice("failed", reason)
     assert.equal(notice?.tone, "error")
@@ -74,7 +70,4 @@ test("removing the custom image leaves a configuration the server accepts", () =
   // Under Custom image, an empty image is refused on save (custom_avatar_missing): back to the Agent avatar.
   assert.deepEqual(removeCustomAvatar({ avatarSource: "custom", customAvatarAsset: "5d0e4f1a.png", enabled: true }),
     { avatarSource: "agent-avatar", customAvatarAsset: "", enabled: true })
-  // Under Current outfit, the image is only the optional nsfw stand-in: the source stays.
-  assert.deepEqual(removeCustomAvatar({ avatarSource: "outfit", customAvatarAsset: "5d0e4f1a.png" }),
-    { avatarSource: "outfit", customAvatarAsset: "" })
 })
