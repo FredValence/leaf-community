@@ -101,12 +101,14 @@ public sealed class AvatarCustomTests
         // Without a custom image the Agent avatar still stands in, as before.
         Assert.Equal("outfit_nsfw", (await world.Source.ResolveAsync(AvatarSources.Outfit, AgentId)).FallbackReason);
 
-        // A chosen but unreadable custom image fails: no silent switch to the Agent avatar.
+        // A chosen but unreadable custom image must not leave the nsfw outfit on Discord:
+        // the Agent avatar stands in, and the reason says the custom image was skipped.
         world.Assets.Reads.Clear();
-        var failure = await Assert.ThrowsAsync<AvatarSyncException>(
-            () => world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, "gone.png"));
-        Assert.Equal("custom_avatar_asset_not_found", failure.Reason);
-        Assert.Equal(["gone.png"], world.Assets.Reads);
+        var skipped = await world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, "gone.png");
+        Assert.Equal(AgentAsset, skipped.AssetId);
+        Assert.Equal("outfit_nsfw_custom_failed", skipped.FallbackReason);
+        Assert.Equal(["gone.png", AgentAsset], world.Assets.Reads);
+        Assert.DoesNotContain(OutfitAsset, world.Assets.Reads);
     }
 
     [Fact]

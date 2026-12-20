@@ -129,13 +129,22 @@ public sealed class RedLeafAvatarImageSource(IEntityStore entities, IAssets asse
             // when there is none nothing is uploaded at all.
             if (AvatarSources.IsNsfw(outfit.Data))
             {
+                // A broken custom image must not leave the nsfw outfit on Discord: the Agent avatar
+                // still stands in, and the reason says the custom image was skipped.
+                var customFailed = false;
                 if (!string.IsNullOrWhiteSpace(customAssetId))
-                    return await ReadCustomAsync(customAssetId, agent.Id.ToString(), ct) with
-                        { FallbackReason = "outfit_nsfw_custom" };
+                {
+                    try
+                    {
+                        return await ReadCustomAsync(customAssetId, agent.Id.ToString(), ct) with
+                            { FallbackReason = "outfit_nsfw_custom" };
+                    }
+                    catch (AvatarSyncException) { customFailed = true; }
+                }
                 try
                 {
                     return await ReadAssetAsync(AvatarValue(agent.Data), agent.Id.ToString(), ct) with
-                        { FallbackReason = "outfit_nsfw" };
+                        { FallbackReason = customFailed ? "outfit_nsfw_custom_failed" : "outfit_nsfw" };
                 }
                 catch (AvatarSyncException) { throw new AvatarSyncException("outfit_nsfw"); }
             }

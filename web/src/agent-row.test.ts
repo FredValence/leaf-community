@@ -45,6 +45,8 @@ test("only an active override gets a neutral custom-relay marker", () => {
 test("a custom image standing in for an nsfw outfit says so, and its failures keep the previous avatar", () => {
   assert.equal(avatarNotice("synced", "outfit_nsfw_custom")?.tone, "notice")
   assert.match(avatarNotice("current", "outfit_nsfw_custom")!.text, /custom image instead/)
+  assert.equal(avatarNotice("synced", "outfit_nsfw_custom_failed")?.tone, "error")
+  assert.match(avatarNotice("synced", "outfit_nsfw_custom_failed")!.text, /Agent avatar instead/)
   for (const reason of ["custom_avatar_missing", "custom_avatar_asset_not_found", "custom_avatar_asset_not_image"]) {
     const notice = avatarNotice("failed", reason)
     assert.equal(notice?.tone, "error")

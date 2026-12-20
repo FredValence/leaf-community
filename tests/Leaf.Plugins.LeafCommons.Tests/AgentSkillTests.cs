@@ -381,6 +381,36 @@ public sealed class AgentSkillLifecycleTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Settings_save_an_unrelated_edit_over_an_unknown_source_but_refuse_setting_one()
+    {
+        // A source written by a newer version must not block an edit that does not touch it.
+        await store.SavePublicAgentAsync(new(null, AgentA, "Agent A", false, null, "disconnected", null,
+            ConversationSwitches.Default, [], "future-source"));
+
+        using var kept = await PutAsync("future-source", answersWhenSpokenTo: false);
+        Assert.True(kept.IsSuccessStatusCode, await kept.Content.ReadAsStringAsync());
+        var reread = (await store.GetPublicAgentAsync(AgentA))!;
+        Assert.Equal("future-source", reread.AvatarSource);
+        Assert.False(reread.Switches.AnswersWhenSpokenTo);
+
+        // Choosing an unknown source is still refused, before any write.
+        using var refused = await PutAsync("another-source", answersWhenSpokenTo: true);
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        var body = JsonNode.Parse(await refused.Content.ReadAsStringAsync())!;
+        Assert.Equal("invalid_avatar_source", body["error"]!.GetValue<string>());
+        Assert.Equal("future-source", (await store.GetPublicAgentAsync(AgentA))!.AvatarSource);
+
+        Task<HttpResponseMessage> PutAsync(string avatarSource, bool answersWhenSpokenTo)
+            => http.PutAsJsonAsync("/api/apps/leaf-commons/settings", new
+            {
+                relayBaseUrl = "https://relay.example", publicName = "Pseudonym", relayConfirmedPublicName = "Pseudonym",
+                personalWords = Array.Empty<string>(), canaries = Array.Empty<string>(), linkAllowlist = Array.Empty<string>(),
+                agents = new[] { new { agentId = AgentA, enabled = false, avatarSource,
+                    shareableFolders = Array.Empty<string>(), answersWhenSpokenTo, startsConversations = false } },
+            });
+    }
+
+    [Fact]
     public async Task Settings_keep_the_custom_avatar_when_a_client_leaves_it_out()
     {
         await store.SavePublicAgentAsync(new(null, AgentA, "Agent A", false, null, "disconnected", null,

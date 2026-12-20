@@ -57,9 +57,14 @@ public static class CommonsEndpoints
             {
                 if (!owned.ContainsKey(requested.AgentId))
                     return Results.BadRequest(new { error = "agent_not_owned", agentId = requested.AgentId });
-                if (await AvatarSources.ValidateAsync(requested.AvatarSource, avatarImages, ct) is { } error)
-                    return Results.BadRequest(new { error, agentId = requested.AgentId });
                 var stored = await store.GetPublicAgentAsync(requested.AgentId, ct);
+                // An unchanged source passes as stored, even one this version does not know (written
+                // by a newer one): it must not block an unrelated edit. Only a source the owner sets is checked.
+                var sourceUnchanged = stored is not null
+                    && string.Equals(stored.AvatarSource, requested.AvatarSource, StringComparison.Ordinal);
+                if (!sourceUnchanged
+                    && await AvatarSources.ValidateAsync(requested.AvatarSource, avatarImages, ct) is { } error)
+                    return Results.BadRequest(new { error, agentId = requested.AgentId });
                 var custom = await AvatarSources.ResolveCustomAssetAsync(requested.CustomAvatarAsset,
                     stored?.CustomAvatarAsset, requested.AvatarSource, requested.AgentId, avatarImages, ct);
                 if (custom.Error is { } customError)

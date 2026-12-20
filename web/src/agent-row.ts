@@ -36,6 +36,8 @@ export type AvatarNotice = { tone: "notice" | "error"; text: string }
 export function avatarNotice(status: string, reason?: string | null): AvatarNotice | null {
   if (reason === "outfit_nsfw_custom" && status !== "failed")
     return { tone: "notice", text: "The current outfit is marked nsfw, so it is not shared. Discord shows your custom image instead." }
+  if (reason === "outfit_nsfw_custom_failed" && status !== "failed")
+    return { tone: "error", text: "The current outfit is marked nsfw, so it is not shared. Your custom image could not be read, so Discord shows the Agent avatar instead." }
   if (status === "failed" && reason?.startsWith("custom_avatar"))
     return { tone: "error", text: `The custom image could not be published (${reason}). Discord keeps the previous avatar.` }
   if (reason === "outfit_nsfw") return status === "failed"
