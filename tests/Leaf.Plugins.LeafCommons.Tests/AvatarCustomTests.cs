@@ -112,6 +112,54 @@ public sealed class AvatarCustomTests
     }
 
     [Fact]
+    public async Task An_nsfw_outfit_with_a_custom_image_the_store_cannot_read_still_shows_the_Agent_avatar()
+    {
+        var world = await WorldAsync(nsfw: true);
+        world.Assets.Failing.Add(CustomAsset);
+
+        var resolved = await world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, CustomAsset);
+
+        Assert.Equal(AgentAsset, resolved.AssetId);
+        Assert.Equal("outfit_nsfw_custom_failed", resolved.FallbackReason);
+        Assert.DoesNotContain(OutfitAsset, world.Assets.Reads);
+    }
+
+    [Fact]
+    public async Task An_nsfw_outfit_with_neither_a_readable_custom_image_nor_an_Agent_avatar_uploads_nothing()
+    {
+        var world = await WorldAsync(nsfw: true, agentAvatar: false);
+
+        var failure = await Assert.ThrowsAsync<AvatarSyncException>(
+            () => world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, "gone.png"));
+
+        Assert.Equal("outfit_nsfw", failure.Reason);
+        Assert.DoesNotContain(OutfitAsset, world.Assets.Reads);
+    }
+
+    [Fact]
+    public async Task Cancellation_while_reading_the_custom_image_is_not_taken_for_a_broken_image()
+    {
+        var world = await WorldAsync(nsfw: true);
+        world.Assets.Canceling.Add(CustomAsset);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, CustomAsset));
+        Assert.DoesNotContain(AgentAsset, world.Assets.Reads);
+    }
+
+    [Fact]
+    public async Task The_outfit_source_while_Outfits_is_off_fails_as_outfit_unavailable_and_reads_nothing()
+    {
+        var world = await WorldAsync(nsfw: false, outfitsEnabled: false);
+
+        var failure = await Assert.ThrowsAsync<AvatarSyncException>(
+            () => world.Source.ResolveAsync(AvatarSources.Outfit, AgentId, CustomAsset));
+
+        Assert.Equal("outfit_unavailable", failure.Reason);
+        Assert.Empty(world.Assets.Reads);
+    }
+
+    [Fact]
     public async Task A_safe_outfit_ignores_the_custom_image()
     {
         var world = await WorldAsync(nsfw: false);
@@ -167,14 +215,15 @@ public sealed class AvatarCustomTests
     private sealed record CustomWorld(MemoryEntityStore Entities, RecordingAssets Assets,
         RedLeafAvatarImageSource Source, byte[] CustomImage);
 
-    private static async Task<CustomWorld> WorldAsync(bool? nsfw = null)
+    private static async Task<CustomWorld> WorldAsync(bool? nsfw = null, bool agentAvatar = true, bool outfitsEnabled = true)
     {
         var entities = new MemoryEntityStore();
         var enabled = await entities.UpsertBySlugAsync("plugin-status", "enabled", "Enabled");
         await entities.UpsertBySlugAsync("plugin", "outfits", "Outfits",
-            new JsonObject { ["status"] = enabled.Id.ToString() });
-        entities.Seed(Guid.Parse(AgentId), "agent", "Nova", "nova",
-            new JsonObject { ["outfit"] = OutfitId.ToString(), ["avatar"] = $"/api/assets/{AgentAsset}" });
+            new JsonObject { ["status"] = outfitsEnabled ? enabled.Id.ToString() : Guid.NewGuid().ToString() });
+        var agent = new JsonObject { ["outfit"] = OutfitId.ToString() };
+        if (agentAvatar) agent["avatar"] = $"/api/assets/{AgentAsset}";
+        entities.Seed(Guid.Parse(AgentId), "agent", "Nova", "nova", agent);
         var outfit = new JsonObject { ["agent"] = AgentId, ["asset"] = $"/api/assets/{OutfitAsset}" };
         if (nsfw is { } flag) outfit["nsfw"] = flag;
         entities.Seed(OutfitId, "outfit", "Evening outfit", "evening-outfit", outfit);
@@ -220,9 +269,15 @@ public sealed class AvatarCustomTests
     private sealed class RecordingAssets(IReadOnlyDictionary<string, AssetFile> files) : IAssets
     {
         public List<string> Reads { get; } = [];
+        /// <summary>Assets whose read fails in the store itself, as an I/O error would.</summary>
+        public HashSet<string> Failing { get; } = [];
+        /// <summary>Assets whose read is canceled.</summary>
+        public HashSet<string> Canceling { get; } = [];
         public Task<AssetFile?> ReadAsync(string assetId, CancellationToken ct = default)
         {
             Reads.Add(assetId);
+            if (Failing.Contains(assetId)) return Task.FromException<AssetFile?>(new IOException("disk read failed"));
+            if (Canceling.Contains(assetId)) return Task.FromCanceled<AssetFile?>(new CancellationToken(true));
             return Task.FromResult(files.GetValueOrDefault(assetId));
         }
         public Task<AssetRef> UploadAsync(Stream content, string fileName, string? contentType = null, CancellationToken ct = default)

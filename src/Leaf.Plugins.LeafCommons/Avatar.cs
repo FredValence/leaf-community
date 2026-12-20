@@ -139,14 +139,18 @@ public sealed class RedLeafAvatarImageSource(IEntityStore entities, IAssets asse
                         return await ReadCustomAsync(customAssetId, agent.Id.ToString(), ct) with
                             { FallbackReason = "outfit_nsfw_custom" };
                     }
-                    catch (AvatarSyncException) { customFailed = true; }
+                    // Any read failure counts (an Asset store I/O error too), cancellation excepted.
+                    catch (Exception error) when (error is not OperationCanceledException) { customFailed = true; }
                 }
                 try
                 {
                     return await ReadAssetAsync(AvatarValue(agent.Data), agent.Id.ToString(), ct) with
                         { FallbackReason = customFailed ? "outfit_nsfw_custom_failed" : "outfit_nsfw" };
                 }
-                catch (AvatarSyncException) { throw new AvatarSyncException("outfit_nsfw"); }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    throw new AvatarSyncException("outfit_nsfw");
+                }
             }
             assetValue = String(outfit.Data, "asset");
             if (string.IsNullOrWhiteSpace(assetValue)) throw new AvatarSyncException("outfit_asset_missing");

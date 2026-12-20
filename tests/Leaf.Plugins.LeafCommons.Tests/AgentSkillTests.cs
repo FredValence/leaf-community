@@ -411,6 +411,36 @@ public sealed class AgentSkillLifecycleTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Settings_save_an_unrelated_edit_over_an_outfit_source_while_Outfits_is_off_but_refuse_choosing_it()
+    {
+        images.OutfitsAvailable = false;
+        await store.SavePublicAgentAsync(new(null, AgentA, "Agent A", false, null, "disconnected", null,
+            ConversationSwitches.Default, [], AvatarSources.Outfit));
+
+        using var kept = await PutAsync(AvatarSources.Outfit, AgentA);
+        Assert.True(kept.IsSuccessStatusCode, await kept.Content.ReadAsStringAsync());
+        Assert.False((await store.GetPublicAgentAsync(AgentA))!.Switches.AnswersWhenSpokenTo);
+
+        // Choosing the outfit source while Outfits is off is still refused, before any write.
+        await store.SavePublicAgentAsync(new(null, AgentB, "Agent B", false, null, "disconnected", null,
+            ConversationSwitches.Default, [], AvatarSources.AgentAvatar));
+        using var refused = await PutAsync(AvatarSources.Outfit, AgentB);
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        var body = JsonNode.Parse(await refused.Content.ReadAsStringAsync())!;
+        Assert.Equal("outfit_unavailable", body["error"]!.GetValue<string>());
+        Assert.Equal(AvatarSources.AgentAvatar, (await store.GetPublicAgentAsync(AgentB))!.AvatarSource);
+
+        Task<HttpResponseMessage> PutAsync(string avatarSource, string agentId)
+            => http.PutAsJsonAsync("/api/apps/leaf-commons/settings", new
+            {
+                relayBaseUrl = "https://relay.example", publicName = "Pseudonym", relayConfirmedPublicName = "Pseudonym",
+                personalWords = Array.Empty<string>(), canaries = Array.Empty<string>(), linkAllowlist = Array.Empty<string>(),
+                agents = new[] { new { agentId, enabled = false, avatarSource,
+                    shareableFolders = Array.Empty<string>(), answersWhenSpokenTo = false, startsConversations = false } },
+            });
+    }
+
+    [Fact]
     public async Task Settings_keep_the_custom_avatar_when_a_client_leaves_it_out()
     {
         await store.SavePublicAgentAsync(new(null, AgentA, "Agent A", false, null, "disconnected", null,
@@ -458,7 +488,8 @@ public sealed class AgentSkillLifecycleTests : IAsyncLifetime
     private sealed class CustomOnlyImageSource : IAvatarImageSource
     {
         public List<string?> Reads { get; } = [];
-        public Task<bool> IsOutfitsAvailableAsync(CancellationToken ct = default) => Task.FromResult(true);
+        public bool OutfitsAvailable { get; set; } = true;
+        public Task<bool> IsOutfitsAvailableAsync(CancellationToken ct = default) => Task.FromResult(OutfitsAvailable);
         public Task<AvatarImage> ResolveAsync(string source, string agentEntityId, string? customAssetId = null,
             CancellationToken ct = default)
         {

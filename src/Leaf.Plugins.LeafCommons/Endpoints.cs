@@ -59,7 +59,9 @@ public static class CommonsEndpoints
                     return Results.BadRequest(new { error = "agent_not_owned", agentId = requested.AgentId });
                 var stored = await store.GetPublicAgentAsync(requested.AgentId, ct);
                 // An unchanged source passes as stored, even one this version does not know (written
-                // by a newer one): it must not block an unrelated edit. Only a source the owner sets is checked.
+                // by a newer one) or an `outfit` source while Outfits is off: neither may block an
+                // unrelated edit, and the sync reports the problem on the Agent row. Only a source the
+                // owner sets is checked.
                 var sourceUnchanged = stored is not null
                     && string.Equals(stored.AvatarSource, requested.AvatarSource, StringComparison.Ordinal);
                 if (!sourceUnchanged
