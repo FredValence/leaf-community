@@ -59,7 +59,9 @@ public sealed class PublicNovaThreads(RelayHttpClient relay, CommonsStateStore s
                 item.ChannelName,
                 string.IsNullOrWhiteSpace(item.Title) ? item.ThreadRef : item.Title,
                 latest is not null && latest.At > item.LastActivityAt ? latest.At : item.LastActivityAt,
-                item.LastSnippet,
+                latest is { Outcome: "blocked", Reason: "wait_for_human" } && latest.At > item.LastActivityAt
+                    ? OutcomeSnippet(latest.Outcome, latest.Reason)
+                    : item.LastSnippet,
                 item.Unread,
                 item.Scenario ?? latest?.Scenario, settings.AgentEntityId,
                 AgentName(settings));
@@ -133,7 +135,10 @@ public sealed class PublicNovaThreads(RelayHttpClient relay, CommonsStateStore s
     private static IReadOnlyList<LocalOutcome> Outcomes(IReadOnlyList<StoredAudit> audits)
     {
         var items = new List<LocalOutcome>();
-        foreach (var audit in audits)
+        var pausedReplies = new HashSet<(string Thread, string? Agent, string Uid)>();
+        var pendingLegacyPauses = new HashSet<(string Thread, string? Agent)>();
+        // The store returns newest first. Legacy follow-up rows were written after the refusal.
+        foreach (var audit in audits.Reverse())
         {
             var thread = String(audit.Metadata, "thread");
             // Early listening-event builds incorrectly substituted the read-only channel name
@@ -142,15 +147,32 @@ public sealed class PublicNovaThreads(RelayHttpClient relay, CommonsStateStore s
                 || string.Equals(thread, "announcements", StringComparison.OrdinalIgnoreCase)) continue;
             var scenario = String(audit.Metadata, "scenario");
             var agentEntityId = String(audit.Metadata, "agent_entity_id");
+            var agentKey = agentEntityId?.ToUpperInvariant();
+            var scope = (thread, agentKey);
+            var delivery = String(audit.Metadata, "delivery");
+            var messageUid = String(audit.Metadata, "message_uid");
+            var reason = String(audit.Metadata, "reason");
             switch (audit.Event)
             {
+                case "filter_decision" when delivery == "settled-final":
+                    pendingLegacyPauses.Remove(scope);
+                    break;
                 case "envoy_blocked":
                     items.Add(new(audit.Id, thread, audit.CreatedAt, "blocked",
                         String(audit.Metadata, "reason") ?? "filter_blocked", null, scenario, agentEntityId));
                     break;
+                case "envoy_failed" when reason == "wait_for_human" &&
+                    (delivery == "settled-final" || (delivery is null && scenario is null &&
+                        audit.Metadata["steps"] is JsonValue steps && steps.TryGetValue<int>(out var count) && count == 0)):
+                    // Old settled failures had no reply ID. Only fold one into a preceding
+                    // settled refusal within the same Agent and thread.
+                    var hasLegacyRefusal = pendingLegacyPauses.Remove(scope);
+                    if (messageUid is not null ? pausedReplies.Add((thread, agentKey, messageUid)) : !hasLegacyRefusal)
+                        items.Add(new(audit.Id, thread, audit.CreatedAt, "blocked", reason, null, scenario, agentEntityId));
+                    break;
                 case "envoy_failed":
                     items.Add(new(audit.Id, thread, audit.CreatedAt, "failed",
-                        String(audit.Metadata, "reason") ?? "unknown_failure", null, scenario, agentEntityId));
+                        reason ?? "unknown_failure", null, scenario, agentEntityId));
                     break;
                 case "envoy_done" when String(audit.Metadata, "reason") is
                     "answers_disabled" or "starts_disabled" or "scenario_disabled":
@@ -159,12 +181,31 @@ public sealed class PublicNovaThreads(RelayHttpClient relay, CommonsStateStore s
                     break;
                 case "relay_post":
                     var accepted = Boolean(audit.Metadata, "accepted") == true;
-                    var delivery = String(audit.Metadata, "delivery");
+                    var code = String(audit.Metadata, "code");
+                    if (delivery == "settled-final")
+                    {
+                        pendingLegacyPauses.Remove(scope);
+                        if (!accepted && code == "wait_for_human")
+                        {
+                            pendingLegacyPauses.Add(scope);
+                            if (messageUid is null || pausedReplies.Add((thread, agentKey, messageUid)))
+                                items.Add(new(audit.Id, thread, audit.CreatedAt, "blocked", code, null, scenario, agentEntityId));
+                            break;
+                        }
+                    }
+                    // Old clients tried the same closed thread once more. Keep any notice
+                    // that actually posted, since it has its own relay receipt.
+                    if (!accepted && delivery == "safe-fallback" && reason == "wait_for_human")
+                    {
+                        if (pendingLegacyPauses.Add(scope))
+                            items.Add(new(audit.Id, thread, audit.CreatedAt, "blocked", reason, null, scenario, agentEntityId));
+                        break;
+                    }
                     items.Add(new(audit.Id, thread, audit.CreatedAt,
                         accepted && delivery?.Contains("fallback", StringComparison.Ordinal) == true
                             ? "fallback"
                             : accepted ? "posted" : "failed",
-                        accepted ? null : String(audit.Metadata, "code") ?? "relay_rejected",
+                        accepted ? null : code ?? "relay_rejected",
                         String(audit.Metadata, "messageId"), scenario, agentEntityId));
                     break;
             }

@@ -100,6 +100,67 @@ public sealed class ThreadsTests
     }
 
     [Fact]
+    public async Task Legacy_wait_for_human_audits_show_each_refused_reply_once()
+    {
+        var relay = new RelayHttpClient(new HttpClient(new ThreadRelayHandler()), _ =>
+            Task.FromResult<(Uri, string?)>((new Uri("https://relay.example"), "envoy.secret")));
+        var entities = new MemoryEntityStore();
+        var state = new CommonsStateStore(entities);
+        var settings = await state.SaveSettingsAsync(new(null, "https://relay.example", "envoy.secret", "active",
+            "Nova · Laurent", null, ConversationSwitches.Default, [], [], [], null, [], "owner-1", "agent-1"));
+        var service = new PublicNovaThreads(relay, state);
+
+        var occurredAt = DateTimeOffset.FromUnixTimeMilliseconds(1792227610000L);
+        Guid Record(string type, params (string Key, object? Value)[] fields)
+        {
+            var metadata = new JsonObject { ["thread"] = "thread-1", ["agent_entity_id"] = "agent-1" };
+            foreach (var (key, value) in fields)
+                metadata[key] = System.Text.Json.JsonSerializer.SerializeToNode(value);
+            var id = Guid.NewGuid();
+            occurredAt = occurredAt.AddSeconds(1);
+            entities.Seed(id, "leaf-commons-audit", type, id.ToString("N"), new JsonObject
+            {
+                ["event"] = type, ["metadata"] = metadata, ["occurred_at"] = occurredAt,
+            });
+            return id;
+        }
+
+        Record("relay_post", ("delivery", "settled-final"), ("message_uid", "reply-1"),
+            ("accepted", true), ("messageId", "partial-post"));
+        var firstRefusal = Record("relay_post", ("delivery", "settled-final"), ("message_uid", "reply-1"),
+            ("accepted", false), ("code", "wait_for_human"));
+        Record("relay_post", ("delivery", "safe-fallback"), ("reason", "wait_for_human"),
+            ("accepted", false), ("code", "wait_for_human"));
+        Record("envoy_failed", ("reason", "wait_for_human"), ("steps", 0));
+
+        Assert.Equal("Paused until a human replies", Assert.Single(await service.ListAsync(settings)).LastSnippet);
+
+        Record("relay_post", ("delivery", "settled-final"), ("message_uid", "reply-2"),
+            ("accepted", false), ("code", "wait_for_human"));
+        Record("relay_post", ("delivery", "safe-fallback"), ("reason", "wait_for_human"),
+            ("accepted", true), ("messageId", "posted-fallback"));
+        Record("envoy_failed", ("reason", "wait_for_human"), ("steps", 0));
+
+        // A repeated receipt for an already-seen reply and a separate ordinary failure.
+        Record("relay_post", ("delivery", "settled-final"), ("message_uid", "reply-2"),
+            ("accepted", false), ("code", "wait_for_human"));
+        Record("envoy_failed", ("delivery", "settled-final"), ("message_uid", "reply-2"),
+            ("reason", "wait_for_human"), ("steps", 0));
+        Record("envoy_failed", ("reason", "gateway_forbidden"), ("steps", 0));
+
+        var messages = (await service.GetAsync("thread-1", settings)).Messages;
+        var pauses = messages.Where(message => message.Outcome == "blocked").ToArray();
+        Assert.Equal(2, pauses.Length);
+        Assert.All(pauses, message => Assert.Equal("wait_for_human", message.Reason));
+        Assert.Contains(pauses, message => message.Id == $"audit-{firstRefusal:N}");
+        Assert.Single(messages, message => message.Outcome == "posted");
+        Assert.Single(messages, message => message.Outcome == "fallback");
+        var failure = Assert.Single(messages, message => message.Outcome == "failed");
+        Assert.Equal("gateway_forbidden", failure.Reason);
+        Assert.Equal(10, (await state.ListAuditsAsync()).Count);
+    }
+
+    [Fact]
     public async Task Relay_thread_list_follows_all_pages()
     {
         var handler = new PaginatedThreadRelayHandler();

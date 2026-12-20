@@ -876,16 +876,19 @@ public sealed class PublicAgentConversationCoordinator(
                 parts[index] = parts[index] with { MessageId = posted.MessageId };
             else
             {
-                await RetainDraftAsync(posted.Code ?? "relay_rejected", verdict.Review);
-                await TryFallbackSafelyAsync(agent, configuration.Owner,
-                    new(record.ThreadRef, "ping", "", Addressed: true,
-                        Channel: record.Channel),
-                    posted.Code ?? "relay_rejected", ct, message.MessageUid);
+                var reason = posted.Code ?? "relay_rejected";
+                var waitingForHuman = reason == "wait_for_human";
+                await RetainDraftAsync(reason, verdict.Review);
+                if (!waitingForHuman)
+                    await TryFallbackSafelyAsync(agent, configuration.Owner,
+                        new(record.ThreadRef, "ping", "", Addressed: true,
+                            Channel: record.Channel), reason, ct, message.MessageUid);
                 await audit.RecordAsync("envoy_failed", Metadata(agent.AgentEntityId,
-                    ("thread", record.ThreadRef),
-                    ("reason", posted.Code ?? "relay_rejected"), ("steps", 0)), ct);
-                await digests.DeliverAsync(new("owner_notice",
-                    $"A Public Agent answer could not be delivered: {SafeCode(posted.Code)}.",
+                    ("thread", record.ThreadRef), ("delivery", "settled-final"),
+                    ("message_uid", message.MessageUid), ("reason", reason), ("steps", 0)), ct);
+                await digests.DeliverAsync(new("owner_notice", waitingForHuman
+                    ? "A Public Agent reply is paused until a human replies."
+                    : $"A Public Agent answer could not be delivered: {SafeCode(posted.Code)}.",
                     record.ThreadRef, agent.AgentEntityId), ct);
                 return (null, reviewed);
             }
