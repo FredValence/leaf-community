@@ -58,6 +58,7 @@ public sealed partial class ExternalConversationTests
 {
     [Theory]
     [InlineData("wait_for_human", 1)]
+    [InlineData("wait_for_human", 2)]
     [InlineData("not_addressed", 1)]
     [InlineData("not_addressed", 2)]
     public async Task Refused_output_keeps_exact_delivery_and_confirmed_parts_in_private_storage(string reason, int refusedPart)
@@ -82,6 +83,27 @@ public sealed partial class ExternalConversationTests
         Assert.Equal(refusedPart == 2 ? "receipt-1" : null, stored.Parts[0].MessageId);
         Assert.Null(stored.Parts[1].MessageId);
         var audits = await fixture.State.ListAuditsAsync();
+        if (reason == "wait_for_human")
+        {
+            Assert.Equal(0, relay.AttemptedFallbacks);
+            Assert.Equal(refusedPart, audits.Count(item => item.Event == "relay_post"));
+            var terminal = Assert.Single(audits, item => item.Event == "envoy_failed");
+            Assert.Equal("message-1", (string?)terminal.Metadata["message_uid"]);
+            Assert.Equal(reason, (string?)terminal.Metadata["reason"]);
+            Assert.Equal("retry", stored.NextAction);
+
+            var settings = await fixture.State.GetSettingsAsync();
+            var threads = new PublicNovaThreads(new RelayClientFactory(
+                new FixedHttpClientFactory(relay), fixture.State).For(fixture.Agent.AgentEntityId), fixture.State);
+            var messages = (await threads.GetAsync(stored.Target, settings)).Messages;
+            var pause = Assert.Single(messages, message => message.Outcome == "blocked");
+            Assert.Equal(reason, pause.Reason);
+            Assert.DoesNotContain(messages, message => message.Outcome == "failed");
+            Assert.Equal(refusedPart - 1, messages.Count(message => message.Outcome == "posted"));
+        }
+        else
+            Assert.Equal(1, relay.AttemptedFallbacks);
+
         Assert.DoesNotContain(audits, item => item.Metadata.ToJsonString().Contains("synthetic-tail"));
         var digests = await fixture.State.ListDigestsAsync();
         Assert.DoesNotContain(digests, item => item.Content.Contains("synthetic-tail"));
@@ -144,19 +166,23 @@ public sealed partial class ExternalConversationTests
     {
         private readonly HttpMessageInvoker fallback = new(new MultiAgentRelayHandler("Alice"));
         public int AttemptedChunks { get; private set; }
+        public int AttemptedFallbacks { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/v1/posts")
             {
                 var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!;
-                if (((string?)body["idempotencyKey"])?.StartsWith("commons-settled-", StringComparison.Ordinal) == true)
+                var key = (string?)body["idempotencyKey"];
+                if (key?.StartsWith("commons-settled-", StringComparison.Ordinal) == true)
                 {
                     var part = ++AttemptedChunks;
                     return part == refusedPart
                         ? Reply(System.Net.HttpStatusCode.Forbidden, new { decision = "rejected", reason })
                         : Reply(System.Net.HttpStatusCode.OK, new { decision = "posted", messageId = $"receipt-{part}" });
                 }
+                if (key?.StartsWith("commons-fallback-", StringComparison.Ordinal) == true)
+                    AttemptedFallbacks++;
             }
             return await fallback.SendAsync(request, ct);
         }
